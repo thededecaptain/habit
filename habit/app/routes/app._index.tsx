@@ -5,8 +5,10 @@ import { boundary } from "@shopify/shopify-app-react-router/server";
 import { authenticate } from "../shopify.server";
 import db from "../db.server";
 import { getOrCreateShopSettings } from "../lib/ledger.server";
+import { loadCurrentPlan } from "../lib/billing.server";
 import { docsHref } from "../lib/brand";
 import { SupportFooter } from "../components/support-footer";
+import { PlanUsageBanner, PlanUsageSection } from "../components/plan-usage";
 import { useElementEvent } from "../components/use-element-event";
 
 const THEME_EDITOR = "shopify://admin/themes/current/editor";
@@ -38,12 +40,13 @@ type SetupStepData = {
 };
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const { session } = await authenticate.admin(request);
+  const { session, admin, billing } = await authenticate.admin(request);
   const shop = session.shop;
 
   const settings = await getOrCreateShopSettings(shop);
 
-  const [memberCount, tierCount, pointTotals, liabilityAgg, repeatMembers, gmv] = await Promise.all([
+  const [currentPlan, memberCount, tierCount, pointTotals, liabilityAgg, repeatMembers, gmv] = await Promise.all([
+    loadCurrentPlan(admin, billing, shop),
     db.customer.count({ where: { shop } }),
     db.vipTier.count({ where: { shop } }),
     db.pointTransaction.groupBy({
@@ -80,6 +83,8 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 
   return {
     shop,
+    // Free shops only: this month's orders against the limit.
+    planUsage: currentPlan.usage,
     onboardingDismissed: settings.onboardingDismissedAt != null,
     showVelocityAlert,
     hasCustomTiers: tierCount > 0,
@@ -212,6 +217,7 @@ function SetupStep({
 
 export default function Dashboard() {
   const {
+    planUsage,
     onboardingDismissed,
     showVelocityAlert,
     hasCustomTiers,
@@ -318,6 +324,7 @@ export default function Dashboard() {
         Settings
       </s-button>
 
+      <PlanUsageBanner usage={planUsage} />
       {showVelocityAlert ? (
         <s-banner
           heading="Unusual referral activity"
@@ -447,6 +454,8 @@ export default function Dashboard() {
           </s-grid>
         </s-section>
       )}
+
+      <PlanUsageSection usage={planUsage} />
 
       <s-section padding="base">
         <s-grid gap="base">

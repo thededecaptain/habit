@@ -2,11 +2,11 @@ Habit is a loyalty program: customers earn points on orders and redeem them for 
 
 CREDENTIALS
 • No separate login — Habit is embedded and authenticates via Shopify OAuth at install. There is no username/password to provide.
-• Install on any development store you control. The 30-day trial is a TEST charge (never billed) and unlocks every feature.
+• Install on any development store you control. Both plans unlock every feature: Free (up to 500 orders a month) and Standard ($49 USD/30 days, unlimited orders). Both are free to select on development stores.
 • Storefront login uses new customer accounts (passwordless): use any email you control, Shopify sends a 6-digit code.
 
 1. INSTALL
-Install Habit → approve OAuth → approve Standard ($49 USD/30 days) with the 30-day free trial. All screens unlock immediately.
+Install Habit → approve OAuth → Shopify's "Select a plan" page opens → select Free or Standard. Habit opens and every screen is unlocked. On Free, Home shows a "Free plan" card with this month's orders out of 500 and an "Upgrade to Standard" button, which returns to "Select a plan".
 
 2. ACTIVATE THE EXTENSIONS (required first — Shopify requires merchant activation)
 Settings → Checkout → Customize, then add each app block and Save:
@@ -39,5 +39,5 @@ With 100+ points, start a second order. Apply points in the cart or at checkout 
 Habit → Referrals → Create a referral code: pick customer A, code FRIEND10 → Create code. Sign in as another customer B, add a product, open the cart → "Have a referral code?" → FRIEND10 → Apply code → place a paid order. Referrals shows FRIEND10 as Used; Members shows referral bonuses for A and B.
 
 Defaults: 1 point per $1, 100 points = $1 off (Habit → Settings).
-Cancel anytime: Habit → Settings → Cancel subscription (self-service).
+Cancel anytime: Habit → Settings → Cancel subscription (self-service). The store moves to Free.
 Help: docs.gethabitloyalty.com | Support: support@gethabitloyalty.com

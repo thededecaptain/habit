@@ -8,18 +8,21 @@ import db from "../db.server";
 import { getOrCreateShopSettings } from "../lib/ledger.server";
 import { ensureRedemptionDiscount, syncLoyaltySettingsMetafield } from "../lib/discount.server";
 import {
+  FREE_PLAN_MONTHLY_ORDERS,
   STANDARD_PLAN_AMOUNT,
   STANDARD_PLAN_TRIAL_DAYS,
   clearAppPricingGrant,
   clearPaidAccessCache,
   findPaidAccess,
-  getPaidAccess,
+  loadCurrentPlan,
   loadShopBillingContext,
   redirectToSubscribe,
+  selectFreePlan,
   shouldUseTestCharges,
 } from "../lib/billing.server";
 import { docsHref } from "../lib/brand";
 import { SupportFooter } from "../components/support-footer";
+import { UsageBar, formatResetDate, usageSummary } from "../components/plan-usage";
 import { useElementEvent } from "../components/use-element-event";
 
 const LOYALTY_EVENT_NAMES = [
@@ -85,17 +88,10 @@ type FormState = {
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session, admin, billing } = await authenticate.admin(request);
   const settings = await getOrCreateShopSettings(session.shop);
-  let access: Awaited<ReturnType<typeof getPaidAccess>> = null;
-  let billingUnavailable = false;
-  try {
-    const shopContext = await loadShopBillingContext(admin, session.shop);
-    access = await getPaidAccess(billing, shopContext, admin);
-  } catch (error) {
-    // Shopify unreachable after retries: still render Settings, just without
-    // the plan details.
-    console.warn(`Could not load billing status for ${session.shop}`, error);
-    billingUnavailable = true;
-  }
+  // Shopify unreachable after retries: still render Settings, just without
+  // the plan details (plan comes back null).
+  const { plan, access, usage } = await loadCurrentPlan(admin, billing, session.shop);
+  const billingUnavailable = plan === null;
 
   const values: FormState = {
     pointsPerDollar: formatSettingNumber(settings.pointsPerDollar),
@@ -125,6 +121,9 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     amount: STANDARD_PLAN_AMOUNT,
     trialDays: STANDARD_PLAN_TRIAL_DAYS,
     billingUnavailable,
+    freeOrderLimit: FREE_PLAN_MONTHLY_ORDERS,
+    // Free shops only: this month's orders against the limit.
+    usage,
     subscription: access
       ? {
           source: access.source,
@@ -199,6 +198,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     const shopContext = await loadShopBillingContext(admin, session.shop);
     const access = await findPaidAccess(billing, shopContext, admin);
     await clearAppPricingGrant(session.shop);
+    // Cancelling Standard moves the shop to Free rather than locking it out.
+    await selectFreePlan(session.shop);
     clearPaidAccessCache(session.shop);
     if (access?.billingSubscriptionId) {
       const isTest = await shouldUseTestCharges(admin);
@@ -331,7 +332,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 };
 
 export default function Settings() {
-  const { values, amount, trialDays, subscription, billingUnavailable } =
+  const { values, amount, trialDays, subscription, billingUnavailable, usage, freeOrderLimit } =
     useLoaderData<typeof loader>();
   const fetcher = useFetcher<typeof action>();
   const billingFetcher = useFetcher();
@@ -417,13 +418,22 @@ export default function Settings() {
       <s-section heading="Billing">
         <s-stack direction="block" gap="base">
           <s-stack direction="inline" gap="small-200" alignItems="center">
-            <s-text type="strong">Standard · ${amount}/month</s-text>
-            {billingUnavailable ? null : subscription ? (
-              <s-badge tone={inTrial ? "info" : "success"}>
-                {inTrial ? "Trial" : "Active"}
-              </s-badge>
+            {billingUnavailable ? (
+              <s-text type="strong">Your plan</s-text>
+            ) : subscription ? (
+              <>
+                <s-text type="strong">Standard · ${amount}/month</s-text>
+                <s-badge tone={inTrial ? "info" : "success"}>
+                  {inTrial ? "Trial" : "Active"}
+                </s-badge>
+              </>
             ) : (
-              <s-badge tone="warning">Inactive</s-badge>
+              <>
+                <s-text type="strong">
+                  Free · up to {freeOrderLimit.toLocaleString()} orders a month
+                </s-text>
+                <s-badge tone="success">Active</s-badge>
+              </>
             )}
           </s-stack>
           {billingUnavailable ? (
@@ -438,11 +448,17 @@ export default function Settings() {
                   ? `Renews ${new Date(subscription.currentPeriodEnd).toLocaleDateString()}.`
                   : `$${amount} billed every 30 days.`}
             </s-paragraph>
-          ) : (
-            <s-paragraph color="subdued">
-              Start a {trialDays}-day free trial to keep Habit running.
-            </s-paragraph>
-          )}
+          ) : usage ? (
+            <s-stack direction="block" gap="small-200">
+              <s-text>{usageSummary(usage)}</s-text>
+              <UsageBar usage={usage} />
+              <s-paragraph color="subdued">
+                Resets {formatResetDate(usage.resetsAt)}. Past the limit, new orders
+                earn no points until then. Standard is ${amount}/month with no order
+                limit and a {trialDays}-day free trial.
+              </s-paragraph>
+            </s-stack>
+          ) : null}
           {billingUnavailable ? null : subscription ? (
             <s-button
               tone="critical"
@@ -453,17 +469,19 @@ export default function Settings() {
             </s-button>
           ) : (
             <s-button variant="primary" href="/app/billing">
-              Start free trial
+              Upgrade to Standard
             </s-button>
           )}
           <s-modal
             id="cancel-subscription-modal"
-            heading="Cancel Habit?"
+            heading="Cancel Standard?"
             accessibilityLabel="Cancel Habit subscription"
           >
             <s-paragraph>
               Billing stops immediately. Unused time in the current period is
-              credited. You can start a new trial later from this app.
+              credited. Habit moves to the Free plan: orders past{" "}
+              {freeOrderLimit.toLocaleString()} a month stop earning points.
+              You can upgrade again any time.
             </s-paragraph>
             <s-button
               slot="secondary-actions"

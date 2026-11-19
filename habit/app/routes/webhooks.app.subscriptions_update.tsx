@@ -1,10 +1,7 @@
 import type { ActionFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
 import { STANDARD_PLAN_HANDLE } from "../lib/billing-plan";
-import {
-  clearAppPricingGrant,
-  rememberAppPricingGrant,
-} from "../lib/app-pricing.server";
+import { applySubscriptionUpdate } from "../lib/app-pricing.server";
 import { clearPaidAccessCache } from "../lib/billing.server";
 
 type SubscriptionPayload = {
@@ -32,16 +29,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     body.plan_handle ??
     STANDARD_PLAN_HANDLE;
 
-  if (status === "ACTIVE" || status === "ACCEPTED") {
-    await rememberAppPricingGrant(shop, handle);
-  } else if (
-    status === "CANCELLED" ||
-    status === "DECLINED" ||
-    status === "EXPIRED" ||
-    status === "FROZEN"
-  ) {
-    await clearAppPricingGrant(shop);
-  }
+  await applySubscriptionUpdate(shop, status, handle);
 
   return new Response();
 };

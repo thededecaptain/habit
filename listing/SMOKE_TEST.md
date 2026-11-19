@@ -32,8 +32,19 @@ Use a dev store where you can complete a test purchase (Advanced or Plus if you 
 
 1. Install **Habit** from the App Store (or Partner install link).
 2. Confirm OAuth completes and you land in the embedded admin.
-3. Go to **Billing** → start the **30-day Standard trial** ($49/month after trial).
-4. Confirm Home, Members, VIP tiers, and Settings unlock after trial starts.
+3. Confirm Shopify's **Select a plan** page opens first (App Pricing, `SHOPIFY_APP_PRICING=true`), showing **Free** (up to 500 orders a month) and **Standard** ($49 / 30 days).
+4. Select **Free** → Habit opens with a **Free plan** card on Home (0 of 500 orders this month).
+5. From the card, click **Upgrade to Standard** → back on **Select a plan** → select **Standard** → the card disappears and Settings shows Standard.
+   - On a dev store, Standard is selectable only if the store is in the app's Partner organization, or the plan has **Free for partners and developers** checked. Otherwise Shopify lists it under "Unavailable on dev stores".
+6. Confirm Home, Members, VIP tiers, and Settings work on both plans.
+
+Without App Pricing (`SHOPIFY_APP_PRICING` unset), the app shows its own **Choose your plan** page instead: **Start on Free**, or **Start 30-day free trial** through the Billing API.
+
+### Free plan limit (optional, needs database access)
+
+1. On a Free dev store, set this month's count near the limit: `UPDATE "MonthlyOrderUsage" SET orders = 500 WHERE shop = '<store>.myshopify.com';`
+2. Place a paid test order → the member gets an EARN row with **0 points** ("No points: past the Free plan's 500 orders this month"), and Home shows **Points are paused**.
+3. Upgrade to Standard → the next order earns points again.
 
 ### Program settings
 
@@ -60,8 +71,8 @@ Use a dev store where you can complete a test purchase (Advanced or Plus if you 
 
 ### Cancel and uninstall
 
-1. **Settings → Cancel subscription** → confirm banner and access ends appropriately.
-2. Reinstall → can start a new trial from **Billing**.
+1. **Settings → Cancel subscription** → the store moves to Free (Settings shows the Free plan and its usage).
+2. Reinstall → can start a new trial from **Choose your plan**.
 3. Uninstall app → no 500 errors; shop data scrubbed per GDPR webhooks.
 
 ## Partner Dashboard alignment
@@ -70,8 +81,8 @@ Before submit, confirm listing copy matches the live app:
 
 | Field | Value |
 | --- | --- |
-| Price | **$49 USD / month** (30-day billing cycle) |
-| Trial | **30 days** |
+| Plans | **Free** (up to 500 orders a month) and **Standard** ($49 USD / month, 30-day billing cycle, unlimited orders) |
+| Trial | **30 days** on Standard |
 | Notifications | Via **Shopify Flow triggers** + optional merchant webhook — not built-in email |
 | Cancel | Self-serve in **Settings** — no support ticket |
 

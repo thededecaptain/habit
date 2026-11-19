@@ -8,20 +8,31 @@ import {
   captureWelcomePlanHandle,
   fetchAppPricingSubscription,
   loadAppPricingGrant,
+  partnerApiConfigured,
   planSelectionUrl,
   rememberAppPricingGrant,
   shouldUseHostedPlanPage,
 } from "./app-pricing.server";
 import {
+  hasSelectedFreePlan,
+  loadMonthlyUsage,
+  selectFreePlan,
+  type MonthlyUsage,
+} from "./free-plan.server";
+import {
+  FREE_PLAN,
   STANDARD_PLAN,
   STANDARD_PLAN_AMOUNT,
   STANDARD_PLAN_CURRENCY,
   STANDARD_PLAN_HANDLE,
   STANDARD_PLAN_TRIAL_DAYS,
+  isFreePlanHandle,
   trialEndsAt,
 } from "./billing-plan";
 export {
   APP_HANDLE,
+  FREE_PLAN,
+  FREE_PLAN_MONTHLY_ORDERS,
   STANDARD_PLAN,
   STANDARD_PLAN_AMOUNT,
   STANDARD_PLAN_TRIAL_DAYS,
@@ -34,6 +45,19 @@ export {
   planSelectionUrl,
   shouldUseHostedPlanPage,
 } from "./app-pricing.server";
+export { hasSelectedFreePlan, loadMonthlyUsage, selectFreePlan } from "./free-plan.server";
+export type { MonthlyUsage } from "./free-plan.server";
+
+/**
+ * The part of an Admin API client billing reads with. Both the request's
+ * admin context and the order job's offline client fit.
+ */
+type GraphqlClient = {
+  graphql: (
+    query: string,
+    options?: { variables?: Record<string, unknown> },
+  ) => Promise<Response>;
+};
 
 export type PaidAccess = {
   source: "billing-api" | "app-pricing";
@@ -59,7 +83,7 @@ const shopContextCache = new Map<
 >();
 
 export async function loadShopBillingContext(
-  admin: AdminApiContext,
+  admin: GraphqlClient,
   shop?: string,
 ): Promise<ShopBillingContext> {
   const cached = shop ? shopContextCache.get(shop) : undefined;
@@ -127,6 +151,15 @@ function paidAccessFromSubscription(subscription: {
   };
 }
 
+/**
+ * The Billing API never creates a subscription named Free, but App Pricing
+ * may show the Free plan as a $0 subscription under that name. It isn't
+ * Standard.
+ */
+function isPaidSubscription(subscription: { name?: string | null }) {
+  return subscription.name?.trim().toLowerCase() !== FREE_PLAN.toLowerCase();
+}
+
 export async function findPaidAccess(
   billing: Awaited<ReturnType<typeof authenticate.admin>>["billing"],
   shopContext: ShopBillingContext,
@@ -135,7 +168,7 @@ export async function findPaidAccess(
   // Include test charges. Dev stores can only create those; excluding them
   // sends an approved shop back to Choose your plan.
   const check = await withTransientRetry(() => billing.check({ isTest: true }));
-  const subscription = check.appSubscriptions[0];
+  const subscription = check.appSubscriptions.find(isPaidSubscription);
   if (check.hasActivePayment && subscription) {
     return paidAccessFromSubscription(subscription);
   }
@@ -151,6 +184,13 @@ export async function findPaidAccess(
   // Optional Partner API — only when the token is on the server.
   const contract = await fetchAppPricingSubscription(shopContext.shopId);
   if (!contract) return null;
+
+  // A contract for the Free plan (picked on Shopify's plan page) is not paid
+  // access. It does mean the merchant chose Free.
+  if (isFreePlanHandle(contract.itemHandle)) {
+    if (shopContext.shop) await selectFreePlan(shopContext.shop);
+    return null;
+  }
 
   if (shopContext.shop) {
     await rememberAppPricingGrant(
@@ -173,7 +213,7 @@ export async function findPaidAccess(
   };
 }
 
-async function loadActiveBillingSubscription(admin: AdminApiContext) {
+async function loadActiveBillingSubscription(admin: GraphqlClient) {
   const json = await withTransientRetry(async () => {
     const response = await admin.graphql(`#graphql
       query CurrentAppSubscriptions {
@@ -196,7 +236,8 @@ async function loadActiveBillingSubscription(admin: AdminApiContext) {
     json.data?.currentAppInstallation?.activeSubscriptions ?? [];
   return (
     subscriptions.find(
-      (item: { status?: string }) => item.status === "ACTIVE",
+      (item: { status?: string; name?: string }) =>
+        item.status === "ACTIVE" && isPaidSubscription(item),
     ) ?? null
   );
 }
@@ -227,6 +268,9 @@ export function getPaidAccess(
   value.then(
     (access) => {
       if (!access) clearPaidAccessCache(shop);
+      // A merchant who just subscribed shouldn't wait out the order job's
+      // cached answer before new orders earn again.
+      else paidPlanCache.set(shop, { value: true, expiresAt: Date.now() + PAID_PLAN_TTL_MS });
     },
     () => clearPaidAccessCache(shop),
   );
@@ -235,9 +279,43 @@ export function getPaidAccess(
 
 export function clearPaidAccessCache(shop: string) {
   paidAccessCache.delete(shop);
+  paidPlanCache.delete(shop);
 }
 
-export async function requireStandardPlan(request: Request) {
+// The order job asks only when a shop nears the Free limit, but then it asks
+// for every order. Ten minutes keeps that to a few calls an hour; a plan
+// change clears it (subscriptions webhook, or the merchant opening the app).
+const PAID_PLAN_TTL_MS = 10 * 60 * 1000;
+const paidPlanCache = new Map<string, { value: boolean; expiresAt: number }>();
+
+/**
+ * Whether the shop pays for Standard, for work with no admin request behind
+ * it (the order job), so no billing.check. Reads the same sources as
+ * findPaidAccess: active subscriptions, the App Pricing grant, then the
+ * Partner API. Throws if Shopify stays unreachable; the job retries.
+ */
+export async function shopHasPaidPlan(shop: string, admin: GraphqlClient) {
+  const cached = paidPlanCache.get(shop);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+
+  let paid =
+    Boolean(await loadActiveBillingSubscription(admin)) ||
+    Boolean(await loadAppPricingGrant(shop));
+  if (!paid && partnerApiConfigured()) {
+    const { shopId } = await loadShopBillingContext(admin, shop);
+    const contract = await fetchAppPricingSubscription(shopId);
+    paid = Boolean(contract && !isFreePlanHandle(contract.itemHandle));
+  }
+  paidPlanCache.set(shop, { value: paid, expiresAt: Date.now() + PAID_PLAN_TTL_MS });
+  return paid;
+}
+
+/**
+ * Guards every admin page. A shop with a paid subscription is on Standard;
+ * one without is on Free if the merchant chose it (or was moved onto it).
+ * Anyone else is sent to pick a plan first.
+ */
+export async function requirePlan(request: Request) {
   const url = parseRequestUrl(request);
   if (url.pathname.startsWith("/app/billing")) {
     return authenticate.admin(request);
@@ -255,16 +333,47 @@ export async function requireStandardPlan(request: Request) {
   } catch (error) {
     // Shopify stayed unreachable through the retries. Let this page load
     // rather than show a 500; the plan is checked again on the next request.
-    captureServerException(error, { phase: "requireStandardPlan", shop: session.shop });
-    return { admin, billing, redirect, session, ...rest, isTest: false, access: null };
+    captureServerException(error, { phase: "requirePlan", shop: session.shop });
+    return { admin, billing, redirect, session, ...rest, isTest: false, access: null, plan: null };
   }
   const isTest = testChargesFromEnvOrContext(shopContext.partnerDevelopment);
 
-  if (!access) {
-    throw await redirectToSubscribe(redirect, session.shop, shopContext);
+  if (access) {
+    return { admin, billing, redirect, session, ...rest, isTest, access, plan: "standard" as const };
   }
+  if (await hasSelectedFreePlan(session.shop)) {
+    return { admin, billing, redirect, session, ...rest, isTest, access, plan: "free" as const };
+  }
+  throw await redirectToSubscribe(redirect, session.shop, shopContext);
+}
 
-  return { admin, billing, redirect, session, ...rest, isTest, access };
+export type CurrentPlan = {
+  /** Null when Shopify couldn't be reached to check. */
+  plan: "standard" | "free" | null;
+  access: PaidAccess | null;
+  /** This month's orders against the Free limit; Free shops only. */
+  usage: MonthlyUsage | null;
+};
+
+/**
+ * The shop's plan for a page to show. Pages sit behind requirePlan, so a
+ * shop without a paid subscription here is on Free.
+ */
+export async function loadCurrentPlan(
+  admin: AdminApiContext,
+  billing: Awaited<ReturnType<typeof authenticate.admin>>["billing"],
+  shop: string,
+): Promise<CurrentPlan> {
+  let access: PaidAccess | null;
+  try {
+    const shopContext = await loadShopBillingContext(admin, shop);
+    access = await getPaidAccess(billing, shopContext, admin);
+  } catch (error) {
+    console.warn(`Could not load billing status for ${shop}`, error);
+    return { plan: null, access: null, usage: null };
+  }
+  if (access) return { plan: "standard", access, usage: null };
+  return { plan: "free", access: null, usage: await loadMonthlyUsage(shop) };
 }
 
 export async function redirectToSubscribe(

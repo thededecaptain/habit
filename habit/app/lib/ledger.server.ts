@@ -2,6 +2,7 @@ import { PointTransactionType, Prisma, ReferralCodeStatus } from "@prisma/client
 import type { Customer, ShopSettings, VipTier } from "@prisma/client";
 import prisma from "../db.server";
 import { checkReferralVelocity } from "./fraud.server";
+import { countOrder } from "./free-plan.server";
 import {
   enqueueLoyaltyEvent,
   EVENT_POINTS_EARNED,
@@ -118,9 +119,13 @@ async function lockCustomer(tx: Tx, customerId: string) {
 }
 
 /**
- * Awards points for a paid order. Idempotent per orderId: if points were
- * already awarded for this order, does nothing (Shopify may redeliver
- * webhooks).
+ * Awards points for a paid order, and counts it toward the shop's monthly
+ * order usage. Idempotent per orderId: if the order was already processed,
+ * does nothing (Shopify may redeliver webhooks).
+ *
+ * Past `orderCap` (a Free shop's monthly limit, from freeOrderCap) the order
+ * earns no points: it's recorded with 0 points and `pointsPaused`, and still
+ * counts toward the member's lifetime totals and VIP tier.
  */
 export async function awardPointsForOrder(params: {
   shop: string;
@@ -128,6 +133,8 @@ export async function awardPointsForOrder(params: {
   shopifyCustomerId: string;
   customerEmail?: string | null;
   subtotalAmount: number;
+  orderCap?: number | null;
+  countedAt?: Date;
 }) {
   const { shop, orderId, shopifyCustomerId, customerEmail, subtotalAmount } = params;
 
@@ -155,7 +162,12 @@ export async function awardPointsForOrder(params: {
       ? tiers.find((t) => t.id === customer.vipTierId) ?? null
       : resolveVipTier(tiers, Number(customer.lifetimeSpend), customer.lifetimeOrders);
     const multiplier = currentTier ? Number(currentTier.earnMultiplier) : 1;
-    const points = Math.floor(subtotalAmount * Number(settings.pointsPerDollar) * multiplier);
+    // Counted here, with the EARN row below, so an order counts exactly once.
+    const cap = params.orderCap ?? null;
+    const { paused } = await countOrder(tx, shop, params.countedAt ?? new Date(), cap);
+    const points = paused
+      ? 0
+      : Math.floor(subtotalAmount * Number(settings.pointsPerDollar) * multiplier);
 
     const lifetimeSpend = Number(customer.lifetimeSpend) + subtotalAmount;
     const lifetimeOrders = customer.lifetimeOrders + 1;
@@ -184,9 +196,12 @@ export async function awardPointsForOrder(params: {
         type: PointTransactionType.EARN,
         points: Math.max(points, 0),
         orderId,
-        description: `Earned on order (subtotal $${subtotalAmount.toFixed(2)}${
-          multiplier !== 1 ? `, ${multiplier}x ${currentTier?.name} tier` : ""
-        })`,
+        pointsPaused: paused,
+        description: paused
+          ? `No points: past the Free plan's ${cap} orders this month (subtotal $${subtotalAmount.toFixed(2)})`
+          : `Earned on order (subtotal $${subtotalAmount.toFixed(2)}${
+              multiplier !== 1 ? `, ${multiplier}x ${currentTier?.name} tier` : ""
+            })`,
       },
     });
 

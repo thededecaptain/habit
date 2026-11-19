@@ -71,6 +71,50 @@ describe("dashboard", () => {
     expect(dismissed.textContent).not.toContain("Add the product widget");
   });
 
+  describe("Free plan usage", () => {
+    const usage = (orders: number, pausedOrders = 0) => ({ orders, pausedOrders, limit: 500, resetsAt: "2026-12-01T00:00:00.000Z", periodStart: "2026-11-01T00:00:00.000Z" });
+    const home = async (planUsage: ReturnType<typeof usage> | null) => {
+      const { container } = await renderRoute(Dashboard, { path: "/app", loaderData: { ...dashboardData, showVelocityAlert: false, planUsage } });
+      await flush();
+      return container;
+    };
+
+    test("Standard shops see no plan card or banner", async () => {
+      const page = await home(null);
+      expect(page.textContent).not.toContain("Free plan");
+      expect(page.querySelector("s-banner")).toBeNull();
+    });
+
+    test("well under the limit: the usage card, no banner", async () => {
+      const page = await home(usage(120));
+      expect(page.textContent).toContain("120 of 500 orders this month");
+      expect(page.textContent).toContain("Resets December 1");
+      expect(page.querySelector("s-banner")).toBeNull();
+      expect(el(page, 's-box[inlineSize="24%"]')).toBeTruthy();
+      expect([...page.querySelectorAll('s-button[href="/app/billing"]')].map((b) => b.getAttribute("variant"))).toEqual(["secondary"]);
+    });
+
+    test("from 80% of the limit: a heads-up", async () => {
+      const page = await home(usage(400));
+      expect(el(page, 's-banner[tone="warning"]').getAttribute("heading")).toBe("400 of 500 orders this month on the Free plan");
+      expect(page.textContent).toContain("new orders stop earning points until December 1");
+    });
+
+    test("at or past the limit: points are paused, with an upgrade button", async () => {
+      const at = await home(usage(500));
+      const banner = el(at, 's-banner[tone="critical"]');
+      expect(banner.getAttribute("heading")).toBe("Points are paused until December 1");
+      expect(banner.textContent).toContain("New orders won't earn points.");
+      expect(banner.querySelector('s-button[href="/app/billing"]')?.textContent).toBe("Upgrade to Standard");
+
+      expect((await home(usage(501, 1))).textContent).toContain("1 order since then earned no points.");
+      const over = await home(usage(1700, 1200));
+      expect(over.textContent).toContain("1,200 orders since then earned no points.");
+      expect(el(over, 's-box[inlineSize="100%"]')).toBeTruthy();
+      expect([...over.querySelectorAll('s-section s-button[href="/app/billing"]')].map((b) => b.getAttribute("variant"))).toContain("primary");
+    });
+  });
+
   test("headers come from Shopify's boundary", () => {
     expect(dashboard.headers).toBeTypeOf("function");
     for (const route of [referrals, members, memberDetail, tiers, settingsRoute, billing, dashboard, authSplat]) {
@@ -208,7 +252,7 @@ describe("settings", () => {
     referralVelocityThreshold: "50", referralVelocityWindowMinutes: "60", pointsExpiryDays: "", notificationWebhookUrl: "",
     referralFirstOrderOnly: "false",
   };
-  const data = { values, amount: 49, trialDays: 30, billingUnavailable: false, subscription: { source: "billing-api", status: "ACTIVE", inTrial: true, trialEndsAt: "2026-10-20T00:00:00Z", currentPeriodEnd: null } };
+  const data = { values, amount: 49, trialDays: 30, billingUnavailable: false, freeOrderLimit: 500, usage: null, subscription: { source: "billing-api", status: "ACTIVE", inTrial: true, trialEndsAt: "2026-10-20T00:00:00Z", currentPeriodEnd: null } };
 
   test("editing shows the save bar; saving sends the form and confirms", async () => {
     const { container, actions } = await renderRoute(Settings, { path: "/app/settings", loaderData: data, action: () => ({ errors: null, savedAt: 1 }) });
@@ -270,23 +314,58 @@ describe("settings", () => {
     const renderWith = async (patch: Record<string, unknown>) => (await renderRoute(Settings, { path: "/app/settings", loaderData: { ...data, ...patch } })).container;
     expect((await renderWith({ subscription: { ...data.subscription, inTrial: false, currentPeriodEnd: "2026-11-01T00:00:00Z" } })).textContent).toContain("Renews");
     expect((await renderWith({ subscription: { ...data.subscription, inTrial: false, currentPeriodEnd: null } })).textContent).toContain("billed every 30 days");
-    expect((await renderWith({ subscription: null })).textContent).toContain("Start a 30-day free trial");
-    expect((await renderWith({ subscription: null, billingUnavailable: true })).textContent).toContain("Couldn't reach Shopify");
+    const free = (await renderWith({ subscription: null, usage: { orders: 120, pausedOrders: 0, limit: 500, resetsAt: "2026-12-01T00:00:00.000Z" } })).textContent;
+    expect(free).toContain("Free · up to 500 orders a month");
+    expect(free).toContain("120 of 500 orders this month");
+    expect(free).toContain("Resets December 1");
+    expect(free).toContain("Upgrade to Standard");
+    expect((await renderWith({ subscription: null })).textContent).toContain("Free · up to 500 orders a month");
+    const unavailable = (await renderWith({ subscription: null, billingUnavailable: true })).textContent;
+    expect(unavailable).toContain("Couldn't reach Shopify");
+    expect(unavailable).not.toContain("Upgrade to Standard");
+  });
+
+  test("the cancel dialog says the shop moves to Free", async () => {
+    const { container } = await renderRoute(Settings, { path: "/app/settings", loaderData: data });
+    await flush();
+    expect(el(container, "s-modal").textContent).toContain("moves to the Free plan: orders past 500 a month stop earning points");
   });
 });
 
 describe("billing page and app shell", () => {
+  const plans = { cancelled: false, amount: 49, trialDays: 30, freeOrderLimit: 500, onFreePlan: false, usage: null, showHostedPlan: false };
+
   test("starts the trial, or opens the hosted plan page", async () => {
-    const { container, actions } = await renderRoute(Billing, { path: "/app/billing", loaderData: { cancelled: true, amount: 49, trialDays: 30, showHostedPlan: true }, action: () => null });
+    const { container, actions } = await renderRoute(Billing, { path: "/app/billing", loaderData: { ...plans, cancelled: true, showHostedPlan: true }, action: () => null });
     await flush();
     expect(el(container, 's-banner[heading="Subscription cancelled"]')).toBeTruthy();
     clickText(container, "Start 30-day free trial");
     await vi.waitFor(() => expect(actions).toHaveLength(1));
     clickText(container, "Open Shopify plan page");
     await vi.waitFor(() => expect(actions).toContainEqual({ intent: "hosted-plans" }));
-    const { container: plain } = await renderRoute(Billing, { path: "/app/billing", loaderData: { cancelled: false, amount: 49, trialDays: 30, showHostedPlan: false } });
+    const { container: plain } = await renderRoute(Billing, { path: "/app/billing", loaderData: plans });
     await flush();
     expect(plain.textContent).not.toContain("Open Shopify plan page");
+  });
+
+  test("shows Free next to Standard, and a new shop can start on Free", async () => {
+    const { container, actions } = await renderRoute(Billing, { path: "/app/billing", loaderData: plans, action: () => null });
+    await flush();
+    expect(container.textContent).toContain("$0 · up to 500 orders a month");
+    expect(container.textContent).toContain("$49/month · unlimited orders");
+    expect(container.textContent).not.toContain("Current plan");
+    clickText(container, "Start on Free");
+    await vi.waitFor(() => expect(actions).toContainEqual({ intent: "choose-free" }));
+  });
+
+  test("a shop already on Free sees it marked, with this month's usage", async () => {
+    const usage = { orders: 250, pausedOrders: 0, limit: 500, resetsAt: "2026-12-01T00:00:00.000Z", periodStart: "2026-11-01T00:00:00.000Z" };
+    const { container } = await renderRoute(Billing, { path: "/app/billing", loaderData: { ...plans, onFreePlan: true, usage } });
+    await flush();
+    expect(container.textContent).toContain("Current plan");
+    expect(container.textContent).toContain("250 of 500 orders this month");
+    expect(container.textContent).not.toContain("Start on Free");
+    expect(el(container, 's-box[inlineSize="50%"]')).toBeTruthy();
   });
 
   test("the app shell renders navigation including Referrals", async () => {

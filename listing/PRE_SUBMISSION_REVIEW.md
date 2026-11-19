@@ -51,7 +51,7 @@ None identified from codebase review.
 | Requirement | Evidence |
 | --- | --- |
 | 1.1.1 Session tokens | `@shopify/shopify-app-react-router`, embedded `AppProvider`, no localStorage auth |
-| 1.2.1 / 1.2.2 Billing | App Pricing + Billing API in `billing.server.ts`, `requireStandardPlan`, cancel in Settings |
+| 1.2.1 / 1.2.2 Billing | App Pricing + Billing API in `billing.server.ts`, `requirePlan` (Standard subscription, or the Free plan chosen in app), cancel in Settings |
 | 2.2.3 App Bridge | `@shopify/app-bridge-react` ^4.2.x |
 | 2.2.4 GraphQL Admin API | All admin calls use `admin.graphql()` |
 | 2.3.2–2.3.4 OAuth | `shopifyApp` auth, `afterAuth` bootstrap, reinstall-safe session storage |
@@ -67,7 +67,7 @@ None identified from codebase review.
 3. Update gethabitloyalty.com per `listing/MARKETING_SITE_CHECKLIST.md`.
 4. Set `SENTRY_DSN` on Railway.
 5. Provide reviewers a **dev store** with:
-   - Trial active
+   - Free chosen, or the Standard trial active
    - A test **customer account** (email + password) that has points
    - Checkout extensibility enabled (Plus or developer preview)
    - Paste real admin + storefront credentials into `listing/SHOPIFY_REVIEW_TESTING_INSTRUCTIONS.txt` (4.5.4 / 4.5.5)

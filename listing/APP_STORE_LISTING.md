@@ -8,20 +8,28 @@ Habit
 
 ## Tagline (≤ 60 chars)
 
-Loyalty points, VIP tiers, and referrals — one flat plan.
+Loyalty points, VIP tiers, and referrals — free to start.
 
 ## Pricing (App Pricing / Managed Pricing)
 
-| Plan | Price | Trial |
-| --- | --- | --- |
-| Standard | **$49 USD** every **30 days** | **30-day** free trial |
+| Plan | Price | Trial | Orders |
+| --- | --- | --- | --- |
+| Free | **$0** | — | Up to **500 orders a month** |
+| Standard | **$49 USD** every **30 days** | **30-day** free trial | **Unlimited** |
 
-- One plan only — no usage meter, no hidden tiers.
-- Merchants cancel from **Settings** inside the app (no email required).
+- Both plans include every feature. The only difference is the order limit.
+- Free counts paid orders from customers (guest checkouts don't count) per calendar month, resetting on the 1st (UTC). Past 500, orders are still recorded on each member but earn no points until the month resets or the store upgrades.
+- No usage meter and no overage charges: Habit never bills for orders past the limit.
+- Merchants cancel Standard from **Settings** inside the app (no email required) and move back to Free.
+
+**Plan cards for the listing form:**
+
+- **Free** — Up to 500 orders a month · Points, VIP tiers, and referrals · Refund clawback · Referral fraud protection
+- **Standard** — $49/month · Unlimited orders · Everything in Free · 30-day free trial
 
 ## Short description
 
-Points, VIP tiers, and referrals in one loyalty program. Customers earn on every order, redeem at checkout, and refer friends — on a single $49/month plan with a 30-day trial.
+Points, VIP tiers, and referrals in one loyalty program. Customers earn on every order, redeem at checkout, and refer friends. Free for up to 500 orders a month; $49/month for unlimited orders, with a 30-day trial.
 
 ## Detailed description
 
@@ -39,7 +47,7 @@ Points, VIP tiers, and referrals in one loyalty program. Customers earn on every
 
 **Notifications your way** — Habit emits events to **Shopify Flow** (points earned, tier upgrades, referrals, expiry, and more). Connect Flow to Klaviyo, Shopify Email, Slack, or any Flow-compatible app. Optionally set a **webhook URL** in Settings for your own automation.
 
-**Flat, transparent billing** — $49/month after a 30-day trial. Cancel anytime from Settings.
+**Free to start, simple to grow** — Free for up to 500 orders a month with every feature included. Standard is $49/month for unlimited orders, after a 30-day trial. No overage fees. Cancel anytime from Settings.
 
 ## Key features (bullets for listing form)
 
@@ -50,6 +58,7 @@ Points, VIP tiers, and referrals in one loyalty program. Customers earn on every
 - Theme widget and customer account balance
 - Shopify Flow triggers for loyalty events
 - Optional merchant webhook for custom integrations
+- Free plan for up to 500 orders a month
 - Self-serve subscription cancel in app
 - GDPR webhooks (customer/shop data request and redact)
 
@@ -62,11 +71,11 @@ Points, VIP tiers, and referrals in one loyalty program. Customers earn on every
 
 ## Demo / review notes for Shopify
 
-**Test store:** Provide a dev store with the app installed, trial active, and at least one test customer with points.
+**Test store:** Provide a dev store with the app installed, on Free or with the Standard trial active, and at least one test customer with points.
 
 **Flow:** Flow triggers require a store plan that includes Shopify Flow (Advanced/Plus). Reviewers can verify loyalty logic without Flow; webhook URL in Settings is an alternative notification path.
 
-**Billing:** Start trial from in-app Billing screen. Standard plan is $49/30 days with 30-day trial.
+**Billing:** On first open, Shopify's plan page offers Free (up to 500 orders a month) and Standard ($49/30 days with a 30-day trial). Both are free to select on development stores (Standard has **Free for partners and developers** checked in Partner Dashboard → Pricing). Either unlocks every screen. A Free store sees its monthly order usage on Home and in Settings, with an upgrade button.
 
 **Privacy:** https://gethabitloyalty.com/privacy  
 **Terms:** https://gethabitloyalty.com/terms  

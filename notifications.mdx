@@ -266,7 +266,7 @@ Habit expects a **2xx** response within **10 seconds**. Non-2xx responses are re
 
 <AccordionGroup>
   <Accordion title="I created a Flow workflow but nothing happens">
-    Confirm the workflow is **On**, the trigger matches the action you expect (for example **Points earned** after a test order), and the customer on that order has an email. Flow only receives events Habit successfully emits — check that Habit is installed and the shop is on an active trial or paid plan.
+    Confirm the workflow is **On**, the trigger matches the action you expect (for example **Points earned** after a test order), and the customer on that order has an email. Flow only receives events Habit successfully emits — check that Habit is installed. On the Free plan, orders past 500 in a month earn no points, so they don't send **Points earned**; Home shows when that's happening.
   </Accordion>
   <Accordion title="My webhook never receives events">
     Confirm the URL is HTTPS, returns 2xx within 10 seconds, and is saved in **Settings → Notifications**. Leave the field blank to disable the webhook. Flow and the webhook are independent — turning off the webhook does not affect Flow.

@@ -6,6 +6,7 @@ import {
   syncLoyaltySettingsMetafield,
 } from "../../app/lib/discount.server";
 import {
+  applySubscriptionUpdate,
   captureWelcomePlanHandle,
   clearAppPricingGrant,
   fetchAppPricingSubscription,
@@ -19,14 +20,19 @@ import {
   embeddedAppUrl,
   findPaidAccess,
   getPaidAccess,
+  hasSelectedFreePlan,
+  loadCurrentPlan,
   loadShopBillingContext,
   redirectToSubscribe,
   requestStandardSubscription,
-  requireStandardPlan,
+  requirePlan,
+  selectFreePlan,
+  shopHasPaidPlan,
   shouldUseTestCharges,
   storeHandleFromShop,
   toAdminShopifyUrl,
 } from "../../app/lib/billing.server";
+import { isFreePlanHandle } from "../../app/lib/billing-plan";
 import { getOrCreateShopSettings } from "../../app/lib/ledger.server";
 import { makeSettings, prisma } from "../helpers/db";
 import { adminContext, createFakeAdmin, networkError, shopify, shopifyServerModule, TEST_SHOP as shop } from "../helpers/shopify";
@@ -170,6 +176,44 @@ describe("App Pricing", () => {
     expect(grant?.planHandle).toBe("standard");
   });
 
+  test("a Free welcome link puts the shop on Free and ends a Standard grant", async () => {
+    await rememberAppPricingGrant(shop, "standard");
+    expect(await hasSelectedFreePlan(shop)).toBe(false);
+    expect(await captureWelcomePlanHandle(new Request("https://habit.test/app?plan_handle=FREE"), shop)).toBeNull();
+    expect(await hasSelectedFreePlan(shop)).toBe(true);
+    expect(await loadAppPricingGrant(shop)).toBeNull();
+  });
+
+  test("the Free plan handle can be renamed with SHOPIFY_FREE_PLAN_HANDLE", async () => {
+    expect(isFreePlanHandle(" free ")).toBe(true);
+    expect(isFreePlanHandle("standard")).toBe(false);
+    expect(isFreePlanHandle(null)).toBe(false);
+    vi.resetModules();
+    vi.stubEnv("SHOPIFY_FREE_PLAN_HANDLE", "starter");
+    const plan = await import("../../app/lib/billing-plan");
+    expect(plan.isFreePlanHandle("starter")).toBe(true);
+    expect(plan.isFreePlanHandle("free")).toBe(false);
+  });
+
+  test("subscription updates: Standard grants and clears, Free moves the shop to Free", async () => {
+    await applySubscriptionUpdate(shop, "ACTIVE", "standard");
+    expect(await loadAppPricingGrant(shop)).not.toBeNull();
+    // The Free contract ending (on an upgrade) leaves Standard alone.
+    await applySubscriptionUpdate(shop, "CANCELLED", "free");
+    expect(await loadAppPricingGrant(shop)).not.toBeNull();
+    expect(await hasSelectedFreePlan(shop)).toBe(false);
+    // Picking Free ends Standard.
+    await applySubscriptionUpdate(shop, "ACTIVE", "free");
+    expect(await loadAppPricingGrant(shop)).toBeNull();
+    expect(await hasSelectedFreePlan(shop)).toBe(true);
+    // Statuses that are neither active nor ended change nothing.
+    await applySubscriptionUpdate(shop, "PENDING", "standard");
+    expect(await loadAppPricingGrant(shop)).toBeNull();
+    await applySubscriptionUpdate(shop, "ACCEPTED", "standard");
+    await applySubscriptionUpdate(shop, "EXPIRED", "standard");
+    expect(await loadAppPricingGrant(shop)).toBeNull();
+  });
+
   test("fetchAppPricingSubscription only calls the Partner API when configured", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
@@ -276,6 +320,98 @@ describe("billing", () => {
     expect(await findPaidAccess(shopify.billing as never, { shopId: "s", partnerDevelopment: false })).toMatchObject({ inTrial: false });
   });
 
+  test("findPaidAccess and shopHasPaidPlan: a $0 subscription named Free is not Standard", async () => {
+    const free = activeSubscription({ id: "free-sub", name: " Free " });
+    shopify.billing.check.mockResolvedValue({ hasActivePayment: true, appSubscriptions: [free] });
+    shopify.admin.on("CurrentAppSubscriptions", () => ({ data: { currentAppInstallation: { activeSubscriptions: [free] } } }));
+    expect(await findPaidAccess(shopify.billing as never, { shop, partnerDevelopment: false }, shopify.admin as never)).toBeNull();
+    expect(await shopHasPaidPlan(shop, shopify.admin as never)).toBe(false);
+
+    // A real Standard subscription next to it still counts.
+    const standard = activeSubscription({ id: "std", name: "Standard" });
+    shopify.billing.check.mockResolvedValue({ hasActivePayment: true, appSubscriptions: [free, standard] });
+    expect((await findPaidAccess(shopify.billing as never, { shop, partnerDevelopment: false }))?.billingSubscriptionId).toBe("std");
+  });
+
+  test("findPaidAccess: a Free plan contract is not paid access, but records the choice", async () => {
+    vi.stubEnv("SHOPIFY_PARTNER_ORG_ID", "1");
+    vi.stubEnv("SHOPIFY_PARTNER_API_TOKEN", "t");
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      data: { activeSubscription: { trialEndsAt: null, currentBillingCycle: null, items: [{ handle: "free" }] } },
+    })));
+    expect(await findPaidAccess(shopify.billing as never, { shop, shopId: "s", partnerDevelopment: false })).toBeNull();
+    expect(await hasSelectedFreePlan(shop)).toBe(true);
+    expect(await loadAppPricingGrant(shop)).toBeNull();
+    // Without a shop there's nowhere to record it.
+    expect(await findPaidAccess(shopify.billing as never, { shopId: "s", partnerDevelopment: false })).toBeNull();
+  });
+
+  test("shopHasPaidPlan: subscriptions, then the App Pricing grant, then the Partner API, cached", async () => {
+    const admin = createFakeAdmin();
+    admin.on("CurrentAppSubscriptions", () => ({ data: { currentAppInstallation: { activeSubscriptions: [activeSubscription()] } } }));
+    expect(await shopHasPaidPlan(shop, admin as never)).toBe(true);
+    // Cached: no second lookup until a plan change clears it.
+    admin.on("CurrentAppSubscriptions", () => ({ data: { currentAppInstallation: { activeSubscriptions: [] } } }));
+    expect(await shopHasPaidPlan(shop, admin as never)).toBe(true);
+    expect(admin.callsTo("CurrentAppSubscriptions")).toHaveLength(1);
+
+    clearPaidAccessCache(shop);
+    expect(await shopHasPaidPlan(shop, admin as never)).toBe(false);
+    // The Partner API isn't configured, so the shop id is never looked up.
+    expect(admin.callsTo("ShopBillingContext")).toHaveLength(0);
+
+    clearPaidAccessCache(shop);
+    await rememberAppPricingGrant(shop, "standard");
+    expect(await shopHasPaidPlan(shop, admin as never)).toBe(true);
+    await clearAppPricingGrant(shop);
+
+    clearPaidAccessCache(shop);
+    vi.stubEnv("SHOPIFY_PARTNER_ORG_ID", "1");
+    vi.stubEnv("SHOPIFY_PARTNER_API_TOKEN", "t");
+    shopContext(admin);
+    const contract = (handle: string) => Response.json({ data: { activeSubscription: { trialEndsAt: null, items: [{ handle }] } } });
+    vi.stubGlobal("fetch", vi.fn(async () => contract("standard")));
+    expect(await shopHasPaidPlan(shop, admin as never)).toBe(true);
+    clearPaidAccessCache(shop);
+    vi.stubGlobal("fetch", vi.fn(async () => contract("free")));
+    expect(await shopHasPaidPlan(shop, admin as never)).toBe(false);
+    clearPaidAccessCache(shop);
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ data: { activeSubscription: null } })));
+    expect(await shopHasPaidPlan(shop, admin as never)).toBe(false);
+  });
+
+  test("shopHasPaidPlan throws when Shopify stays unreachable, so the job retries", async () => {
+    const admin = createFakeAdmin().on("CurrentAppSubscriptions", () => networkError());
+    await expect(shopHasPaidPlan(shop, admin as never)).rejects.toThrow();
+  });
+
+  test("a paid answer from an admin page reaches the order job's cache", async () => {
+    shopify.billing.check.mockResolvedValue({ hasActivePayment: true, appSubscriptions: [activeSubscription()] });
+    await getPaidAccess(shopify.billing as never, { shop, partnerDevelopment: false });
+    await Promise.resolve();
+    const admin = createFakeAdmin();
+    expect(await shopHasPaidPlan(shop, admin as never)).toBe(true);
+    expect(admin.calls).toHaveLength(0);
+  });
+
+  test("loadCurrentPlan: Standard, Free with this month's usage, or unknown", async () => {
+    shopContext();
+    shopify.billing.check.mockResolvedValue({ hasActivePayment: true, appSubscriptions: [activeSubscription()] });
+    expect(await loadCurrentPlan(shopify.admin as never, shopify.billing as never, shop)).toMatchObject({ plan: "standard", usage: null });
+
+    clearPaidAccessCache(shop);
+    shopify.billing.check.mockResolvedValue({ hasActivePayment: false, appSubscriptions: [] });
+    expect(await loadCurrentPlan(shopify.admin as never, shopify.billing as never, shop)).toMatchObject({
+      plan: "free",
+      access: null,
+      usage: { orders: 0, pausedOrders: 0, limit: 500 },
+    });
+
+    const unreachable = freshShop("plan-unreachable");
+    shopify.admin.on("ShopBillingContext", () => networkError());
+    expect(await loadCurrentPlan(shopify.admin as never, shopify.billing as never, unreachable)).toEqual({ plan: null, access: null, usage: null });
+  });
+
   test("getPaidAccess shares one lookup per shop and never caches a miss or failure", async () => {
     shopify.billing.check.mockResolvedValue({ hasActivePayment: true, appSubscriptions: [activeSubscription()] });
     const ctx = { shop, partnerDevelopment: false };
@@ -299,30 +435,37 @@ describe("billing", () => {
     expect(shopify.billing.check).toHaveBeenCalledTimes(7);
   });
 
-  test("requireStandardPlan lets paid shops through and sends others to billing", async () => {
+  test("requirePlan lets paid shops through as Standard and sends shops without a plan to pick one", async () => {
     shopContext();
     shopify.billing.check.mockResolvedValue({ hasActivePayment: true, appSubscriptions: [activeSubscription()] });
-    const ok = await requireStandardPlan(new Request("https://habit.test/app"));
-    expect(ok).toMatchObject({ isTest: false, access: { source: "billing-api" } });
+    const ok = await requirePlan(new Request("https://habit.test/app"));
+    expect(ok).toMatchObject({ isTest: false, plan: "standard", access: { source: "billing-api" } });
 
     clearPaidAccessCache(shop);
     shopify.billing.check.mockResolvedValue({ hasActivePayment: false, appSubscriptions: [] });
-    const thrown = await requireStandardPlan(new Request("https://habit.test/app")).catch((e) => e);
+    const thrown = await requirePlan(new Request("https://habit.test/app")).catch((e: unknown) => e);
     expect(thrown).toBeInstanceOf(Response);
     expect((thrown as Response).headers.get("Location")).toBe("/app/billing");
   });
 
-  test("requireStandardPlan skips the check on the billing page itself", async () => {
-    const result = await requireStandardPlan(new Request("https://habit.test/app/billing"));
+  test("requirePlan lets a shop that chose Free through, with no paid access", async () => {
+    shopContext();
+    await selectFreePlan(shop);
+    const result = await requirePlan(new Request("https://habit.test/app/customers"));
+    expect(result).toMatchObject({ plan: "free", access: null, isTest: false });
+  });
+
+  test("requirePlan skips the check on the billing page itself", async () => {
+    const result = await requirePlan(new Request("https://habit.test/app/billing"));
     expect(result).toMatchObject({ session: { shop } });
     expect(shopify.billing.check).not.toHaveBeenCalled();
   });
 
-  test("requireStandardPlan loads the page instead of a 500 when Shopify stays unreachable", async () => {
+  test("requirePlan loads the page instead of a 500 when Shopify stays unreachable", async () => {
     freshShop("unreachable");
     shopify.admin.on("ShopBillingContext", () => networkError());
-    const result = await requireStandardPlan(new Request("https://habit.test/app/settings"));
-    expect(result).toMatchObject({ access: null, isTest: false });
+    const result = await requirePlan(new Request("https://habit.test/app/settings"));
+    expect(result).toMatchObject({ access: null, plan: null, isTest: false });
     expect(shopify.admin.callsTo("ShopBillingContext")).toHaveLength(3);
   });
 

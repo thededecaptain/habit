@@ -20,6 +20,8 @@ import { loadAppPricingGrant, rememberAppPricingGrant } from "../../app/lib/app-
 import { ledger, makeCustomer, makeSession, makeSettings, member, prisma, withFailingWrites } from "../helpers/db";
 import { networkError, shopify, shopifyServerModule, TEST_SHOP as shop, webhookContext } from "../helpers/shopify";
 import { call, quiet } from "../helpers/routes";
+import { loadMonthlyUsage, usagePeriodStart } from "../../app/lib/free-plan.server";
+import { clearPaidAccessCache } from "../../app/lib/billing.server";
 
 const request = () => new Request("https://habit.test/webhooks", { method: "POST" });
 const CUSTOMER = { id: 555, email: "buyer@example.com" };
@@ -193,6 +195,74 @@ describe("orders/paid", () => {
     await call(ordersPaid.action, request());
     await call(ordersPaid.action, request());
     expect((await member("555")).pointsBalance).toBe(100);
+    expect((await loadMonthlyUsage(shop)).orders).toBe(1);
+  });
+});
+
+describe("orders/paid on the Free plan", () => {
+  async function monthUsage(orders: number) {
+    await prisma.monthlyOrderUsage.create({ data: { shop, periodStart: usagePeriodStart(), orders } });
+  }
+
+  test("past 500 orders: no points, no referral payout, but the redemption is still paid for", async () => {
+    clearPaidAccessCache(shop);
+    await monthUsage(500);
+    await makeCustomer({ shopifyCustomerId: "owner" });
+    await createReferralCode(shop, "owner", { code: "FRIEND", createdByMerchant: true });
+    await makeCustomer({ shopifyCustomerId: "555", pointsBalance: 1000 });
+    webhookContext("ORDERS_PAID", order({
+      ...loyaltyDiscount("2.00"),
+      note_attributes: [{ name: "points_to_redeem", value: "200" }, { name: "referral_code", value: "friend" }],
+    }));
+    await call(ordersPaid.action, request());
+
+    const buyer = await member("555");
+    expect(buyer.pointsBalance).toBe(1000 - 200);
+    expect(buyer.lifetimeOrders).toBe(1);
+    expect(buyer.syncedPointsBalance).toBe(800);
+    expect((await ledger()).find((t) => t.type === "EARN")).toMatchObject({ points: 0, pointsPaused: true });
+    expect((await member("owner")).pointsBalance).toBe(0);
+    const code = await prisma.referralCode.findUniqueOrThrow({ where: { shop_code: { shop, code: "FRIEND" } } });
+    expect(code).toMatchObject({ status: "ACTIVE", lastRejectedOrderId: "1001" });
+    expect(code.lastRejectedReason).toContain("Free plan orders were used up");
+    expect(await loadMonthlyUsage(shop)).toMatchObject({ orders: 501, pausedOrders: 1 });
+    // Asked Shopify once whether the shop pays; it doesn't.
+    expect(shopify.admin.callsTo("CurrentAppSubscriptions")).toHaveLength(1);
+  });
+
+  test("a shop paying for Standard keeps earning past 500", async () => {
+    clearPaidAccessCache(shop);
+    await monthUsage(700);
+    shopify.admin.on("CurrentAppSubscriptions", () => ({
+      data: { currentAppInstallation: { activeSubscriptions: [{ id: "sub", status: "ACTIVE" }] } },
+    }));
+    webhookContext("ORDERS_PAID", order());
+    await call(ordersPaid.action, request());
+    expect((await member("555")).pointsBalance).toBe(100);
+    expect(await loadMonthlyUsage(shop)).toMatchObject({ orders: 701, pausedOrders: 0 });
+  });
+
+  test("well under the limit, Shopify isn't asked about the plan at all", async () => {
+    webhookContext("ORDERS_PAID", order());
+    await call(ordersPaid.action, request());
+    expect((await member("555")).pointsBalance).toBe(100);
+    expect(shopify.admin.callsTo("CurrentAppSubscriptions")).toHaveLength(0);
+  });
+
+  test("a refund on a paused order takes nothing back but the spend", async () => {
+    clearPaidAccessCache(shop);
+    await monthUsage(500);
+    webhookContext("ORDERS_PAID", order());
+    await call(ordersPaid.action, request());
+    shopify.admin.on("OrderSubtotals", () => ({
+      data: { order: { subtotalPriceSet: { shopMoney: { amount: "100.00" } }, currentSubtotalPriceSet: { shopMoney: { amount: "0.00" } } } },
+    }));
+    webhookContext("REFUNDS_CREATE", { order_id: 1001 });
+    await call(refundsCreate.action, request());
+    const buyer = await member("555");
+    expect(buyer.pointsBalance).toBe(0);
+    expect(buyer.lifetimeOrders).toBe(0);
+    expect((await ledger()).filter((t) => t.type === "REFUND_REVERSAL")).toHaveLength(0);
   });
 });
 
@@ -300,9 +370,11 @@ describe("app and privacy webhooks", () => {
   test("shop/redact purges the shop, falling back to the payload's domain", async () => {
     await makeSettings();
     await makeCustomer();
+    await prisma.monthlyOrderUsage.create({ data: { shop, periodStart: usagePeriodStart(), orders: 3 } });
     webhookContext("SHOP_REDACT", { shop_domain: shop });
     await call(shopRedact.action, request());
     expect(await prisma.customer.count()).toBe(0);
+    expect(await prisma.monthlyOrderUsage.count()).toBe(0);
 
     await makeSettings({}, "other.myshopify.com");
     shopifyServerModule.authenticate.webhook.mockResolvedValue({ shop: "", topic: "SHOP_REDACT", payload: { shop_domain: "other.myshopify.com" } });
@@ -337,6 +409,14 @@ describe("app and privacy webhooks", () => {
     await call(subscriptionsUpdate.action, request());
     expect(await loadAppPricingGrant(shop)).not.toBeNull();
     await getOrCreateShopSettings(shop);
+  });
+
+  test("app_subscriptions/update for the Free plan moves the shop to Free", async () => {
+    await rememberAppPricingGrant(shop, "standard");
+    webhookContext("APP_SUBSCRIPTIONS_UPDATE", { app_subscription: { status: "ACTIVE", plan_handle: "free" } });
+    await call(subscriptionsUpdate.action, request());
+    expect(await loadAppPricingGrant(shop)).toBeNull();
+    expect((await prisma.shopSettings.findUniqueOrThrow({ where: { shop } })).freePlanSelectedAt).not.toBeNull();
   });
 
   test("app/scopes_update stores the newly granted scopes", async () => {

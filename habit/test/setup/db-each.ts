@@ -10,6 +10,7 @@ const TABLES = [
   "PointTransaction",
   "ReferralCode",
   "NotificationOutbox",
+  "MonthlyOrderUsage",
   "Customer",
   "VipTier",
   "ShopSettings",

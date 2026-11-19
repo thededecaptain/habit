@@ -8,6 +8,7 @@ export async function purgeShopData(shop: string) {
   await db.customer.deleteMany({ where: { shop } });
   await db.vipTier.deleteMany({ where: { shop } });
   await db.notificationOutbox.deleteMany({ where: { shop } });
+  await db.monthlyOrderUsage.deleteMany({ where: { shop } });
   await db.shopSettings.deleteMany({ where: { shop } });
   await db.session.deleteMany({ where: { shop } });
 }

@@ -17,6 +17,10 @@
 | --- | --- |
 | `SHOPIFY_APP_PRICING` | Set to `true` when App Pricing is enabled in Partner Dashboard |
 | `SHOPIFY_APP_HANDLE` | App handle for plan URLs (default: `habit-loyalty`) |
+| `SHOPIFY_STANDARD_PLAN_HANDLE` | Standard's plan handle in Partner Dashboard Pricing (default: `standard`) |
+| `SHOPIFY_FREE_PLAN_HANDLE` | Free's plan handle in Partner Dashboard Pricing (default: `free`). App Pricing only: with the Billing API, the app records the Free choice itself, since Shopify has no $0 subscription. |
+
+The Free plan's 500-orders-a-month limit is enforced by the app, not billed: orders are counted per shop per calendar month (UTC) in `MonthlyOrderUsage`, and past the limit a Free shop's orders earn no points. See `app/lib/free-plan.server.ts`.
 
 ## Observability (optional)
 

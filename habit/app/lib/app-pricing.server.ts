@@ -3,8 +3,10 @@ import {
   APP_HANDLE,
   STANDARD_PLAN_HANDLE,
   STANDARD_PLAN_TRIAL_DAYS,
+  isFreePlanHandle,
   trialEndsAt,
 } from "./billing-plan";
+import { selectFreePlan } from "./free-plan.server";
 import { getOrCreateShopSettings } from "./ledger.server";
 import { parseRequestUrl } from "./request-url.server";
 
@@ -16,7 +18,7 @@ export type AppPricingSubscription = {
   itemHandle: string | null;
 };
 
-function partnerApiConfigured() {
+export function partnerApiConfigured() {
   return Boolean(
     process.env.SHOPIFY_PARTNER_ORG_ID &&
       process.env.SHOPIFY_PARTNER_API_TOKEN &&
@@ -180,5 +182,30 @@ function paidAccessFromGrant(planHandle: string, grantedAt: Date) {
 export async function captureWelcomePlanHandle(request: Request, shop: string) {
   const handle = parseRequestUrl(request).searchParams.get("plan_handle");
   if (!handle) return null;
+  if (isFreePlanHandle(handle)) {
+    // Free picked on Shopify's plan page: a Standard grant, if any, is over.
+    await clearAppPricingGrant(shop);
+    await selectFreePlan(shop);
+    return null;
+  }
   return rememberAppPricingGrant(shop, handle);
+}
+
+/**
+ * Applies an app_subscriptions/update webhook to the stored plan. Choosing
+ * the Free plan's contract ends Standard; that contract ending (on an
+ * upgrade) says nothing about Standard, so it changes nothing.
+ */
+export async function applySubscriptionUpdate(shop: string, status: string, handle: string) {
+  const active = status === "ACTIVE" || status === "ACCEPTED";
+  const ended = ["CANCELLED", "DECLINED", "EXPIRED", "FROZEN"].includes(status);
+  if (isFreePlanHandle(handle)) {
+    if (active) {
+      await clearAppPricingGrant(shop);
+      await selectFreePlan(shop);
+    }
+    return;
+  }
+  if (active) await rememberAppPricingGrant(shop, handle);
+  else if (ended) await clearAppPricingGrant(shop);
 }

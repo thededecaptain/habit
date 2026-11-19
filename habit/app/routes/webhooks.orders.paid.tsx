@@ -19,6 +19,12 @@ import {
   REDEMPTION_DISCOUNT_MESSAGE,
   REDEMPTION_DISCOUNT_TITLE,
 } from "../lib/discount.server";
+import { freeOrderCap } from "../lib/free-plan.server";
+import { shopHasPaidPlan } from "../lib/billing.server";
+
+/** Shown on the Referrals page for a code used on an order past the Free limit. */
+const REFERRAL_PAUSED_REASON =
+  "Not paid out: the order came in after this month's Free plan orders were used up. Upgrade to Standard so referrals pay out.";
 
 /**
  * Awards ledger points when an order is paid, then settles any points
@@ -47,12 +53,19 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     return new Response();
   }
 
-  await awardPointsForOrder({
+  // Past the Free plan's monthly orders, the order is still recorded but
+  // earns nothing. Redemptions below settle either way: the customer already
+  // got the discount at checkout.
+  const countedAt = new Date();
+  const orderCap = await freeOrderCap(shop, countedAt, () => shopHasPaidPlan(shop, admin));
+  const earned = await awardPointsForOrder({
     shop,
     orderId,
     shopifyCustomerId: String(customer.id),
     customerEmail: customer.email ?? null,
     subtotalAmount: subtotal,
+    orderCap,
+    countedAt,
   });
 
   const noteAttributes = (payload.note_attributes as { name?: string; key?: string; value?: string }[] | null) ?? [];
@@ -85,7 +98,12 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     });
   }
 
-  if (referralCode) {
+  if (referralCode && earned.pointsPaused) {
+    // A referral bonus is points too. Recorded, so the merchant sees why the
+    // code didn't pay out; the code stays active.
+    console.warn(`Order ${orderId}: referral code ${referralCode} not applied — Free plan limit reached`);
+    await recordReferralRejection({ shop, code: referralCode, orderId, reason: REFERRAL_PAUSED_REASON });
+  } else if (referralCode) {
     try {
       await redeemReferralCode({
         shop,

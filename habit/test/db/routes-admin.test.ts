@@ -9,6 +9,7 @@ import * as referrals from "../../app/routes/app.referrals";
 import * as billingRoute from "../../app/routes/app.billing";
 import * as customerSearch from "../../app/routes/app.customer-search";
 import { clearPaidAccessCache } from "../../app/lib/billing.server";
+import { hasSelectedFreePlan, selectFreePlan, usagePeriodStart } from "../../app/lib/free-plan.server";
 import { createReferralCode, getOrCreateShopSettings } from "../../app/lib/ledger.server";
 import { rememberAppPricingGrant } from "../../app/lib/app-pricing.server";
 import { makeCustomer, makeSettings, makeTier, member, prisma } from "../helpers/db";
@@ -41,6 +42,11 @@ describe("app layout", () => {
     expect((await call(appLayout.loader, get("/app"))).thrown?.headers.get("Location")).toBe("/app/billing");
   });
 
+  test("a shop on Free gets in without a subscription", async () => {
+    await selectFreePlan(shop);
+    expect((await call(appLayout.loader, get("/app"))).value).toEqual({ apiKey: "test-api-key" });
+  });
+
   test("works without an API key configured", async () => {
     paid();
     vi.stubEnv("SHOPIFY_API_KEY", "");
@@ -68,6 +74,13 @@ describe("dashboard", () => {
       metrics: { memberCount: 2, pointsIssued: 1000, pointsRedeemed: 300, outstandingLiability: 400, repeatPurchaseRate: 0.5, redemptionOfGmv: 3 / 600 },
       completedSteps: [],
     });
+  });
+
+  test("shows Free shops this month's orders against the limit, and Standard shops nothing", async () => {
+    await prisma.monthlyOrderUsage.create({ data: { shop, periodStart: usagePeriodStart(), orders: 420, pausedOrders: 0 } });
+    expect((await call(dashboard.loader, get("/app"))).value.planUsage).toMatchObject({ orders: 420, pausedOrders: 0, limit: 500 });
+    paid();
+    expect((await call(dashboard.loader, get("/app"))).value.planUsage).toBeNull();
   });
 
   test("a new shop shows zeros and an unreviewed setup", async () => {
@@ -231,6 +244,13 @@ describe("settings", () => {
     expect(value.values).toMatchObject({ pointsPerDollar: "1", redemptionRate: "100", pointsExpiryDays: "", notificationWebhookUrl: "", referralFirstOrderOnly: "false" });
     expect(value.subscription).toMatchObject({ source: "billing-api", inTrial: true });
     expect(value.billingUnavailable).toBe(false);
+    expect(value.usage).toBeNull();
+  });
+
+  test("a Free shop sees its usage against the limit", async () => {
+    await prisma.monthlyOrderUsage.create({ data: { shop, periodStart: usagePeriodStart(), orders: 12 } });
+    const { value } = await call(settingsRoute.loader, get("/app/settings"));
+    expect(value).toMatchObject({ subscription: null, billingUnavailable: false, freeOrderLimit: 500, usage: { orders: 12, limit: 500 } });
   });
 
   test("shows the page with billing marked unavailable when Shopify can't be reached", async () => {
@@ -295,6 +315,8 @@ describe("settings", () => {
     expect(thrown?.headers.get("Location")).toBe("/app/billing");
     expect(shopify.billing.cancel).toHaveBeenCalledWith({ subscriptionId: "sub1", isTest: false, prorate: true });
     expect((await prisma.shopSettings.findUniqueOrThrow({ where: { shop } })).appPricingPlanHandle).toBeNull();
+    // Cancelling Standard lands the shop on Free, not locked out.
+    expect(await hasSelectedFreePlan(shop)).toBe(true);
   });
 
   test("cancelling still leaves Settings if Shopify's cancel fails or there's nothing to cancel", async () => {
@@ -413,9 +435,17 @@ describe("billing page and customer search", () => {
     paid();
     expect((await call(billingRoute.loader, get("/app/billing"))).thrown?.headers.get("Location")).toBe("/app");
     clearPaidAccessCache(shop);
-    expect((await call(billingRoute.loader, get("/app/billing?cancelled=1"))).value).toMatchObject({ cancelled: true, amount: 49, trialDays: 30, showHostedPlan: false });
+    expect((await call(billingRoute.loader, get("/app/billing?cancelled=1"))).value).toMatchObject({ cancelled: true, amount: 49, trialDays: 30, showHostedPlan: false, onFreePlan: false, usage: null });
     shopify.billing.check.mockResolvedValue({ hasActivePayment: false, appSubscriptions: [] });
-    expect((await call(billingRoute.loader, get("/app/billing"))).value.cancelled).toBe(false);
+    expect((await call(billingRoute.loader, get("/app/billing"))).value).toMatchObject({ cancelled: false, freeOrderLimit: 500, onFreePlan: false, usage: null });
+  });
+
+  test("a new shop can start on Free; a Free shop sees its usage on the plan page", async () => {
+    const { thrown } = await call(billingRoute.action, post("/app/billing", { intent: "choose-free" }));
+    expect(thrown?.headers.get("Location")).toBe("/app");
+    expect(await hasSelectedFreePlan(shop)).toBe(true);
+    await prisma.monthlyOrderUsage.create({ data: { shop, periodStart: usagePeriodStart(), orders: 7 } });
+    expect((await call(billingRoute.loader, get("/app/billing"))).value).toMatchObject({ onFreePlan: true, usage: { orders: 7, limit: 500 } });
   });
 
   test("the plan page still renders when Shopify can't be reached", async () => {
