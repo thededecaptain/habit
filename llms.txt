@@ -1,0 +1,28 @@
+# Habit
+
+> Habit is a loyalty and rewards app for Shopify. Customers earn points on purchases, climb permanent VIP tiers, refer friends, and redeem points as a discount at cart or checkout. Free for up to 500 orders a month with every feature included; Standard is $49 USD per 30 days for unlimited orders, with a 30-day free trial. Built for small merchants.
+
+Habit is installed from the Shopify App Store (https://apps.shopify.com/habit). Marketing site: https://gethabitloyalty.com/. Support: support@gethabitloyalty.com.
+
+## Getting started
+- [Habit help center](https://docs.gethabitloyalty.com/): Overview of Habit and its plans.
+- [Install and set up](https://docs.gethabitloyalty.com/getting-started): Install, choose a plan, configure the program.
+- [Storefront](https://docs.gethabitloyalty.com/storefront): Points widget, cart redeem, customer account, and checkout.
+
+## Program
+- [Points](https://docs.gethabitloyalty.com/program/points): Earn on order subtotal, redeem, refunds, expiry, manual adjustments.
+- [VIP tiers](https://docs.gethabitloyalty.com/program/vip-tiers): Spend- or order-based tiers with multipliers that never drop.
+- [Referrals](https://docs.gethabitloyalty.com/program/referrals): Refer-a-friend codes, welcome bonuses, velocity alerts.
+- [Checkout redemption](https://docs.gethabitloyalty.com/program/checkout): Applying points as a discount at checkout (Shopify Plus).
+
+## Account
+- [Plans and billing](https://docs.gethabitloyalty.com/billing): Free up to 500 orders a month, or $49/month unlimited.
+- [Notifications](https://docs.gethabitloyalty.com/notifications): Shopify Flow triggers and an optional merchant webhook.
+- [Support](https://docs.gethabitloyalty.com/support): How to reach a person.
+
+## Comparisons
+- [Habit vs Smile.io for small stores](https://docs.gethabitloyalty.com/compare/habit-vs-smile): Plain-language comparison for stores under 500 orders a month.
+
+## Optional
+- [Privacy policy](https://gethabitloyalty.com/privacy)
+- [Terms of service](https://gethabitloyalty.com/terms)

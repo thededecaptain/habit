@@ -13,6 +13,17 @@ The marketing site is **not** in this repo. Update it manually before App Store 
 - [x] **Support email:** support@gethabitloyalty.com
 - [x] **Privacy / terms links:** https://gethabitloyalty.com/privacy and /terms
 
+## Discoverability (search and LLM answer engines)
+
+The docs site (`docs.gethabitloyalty.com`) gets `llms.txt`, `robots.txt`, and `sitemap.xml` from the repo root. The marketing site needs the same, since it is hosted separately:
+
+- [ ] `robots.txt` allows all crawlers (no `Disallow: /`), including GPTBot, ClaudeBot, PerplexityBot, and Google-Extended, and links to the sitemap
+- [ ] `sitemap.xml` lists the homepage, pricing, privacy, terms, and any comparison pages
+- [ ] `llms.txt` at the site root: one-paragraph description of Habit, pricing, and links to docs and the App Store listing (copy `llms.txt` from the repo root as a starting point)
+- [ ] Pricing and features are real HTML text, not images or JS-only content
+- [ ] Publish or link a comparison page such as `/compare/habit-vs-smile` (source: `compare/habit-vs-smile.mdx`)
+- [ ] Link to the App Store listing and docs from the homepage
+
 ## Recommended copy snippets
 
 **Hero subhead:** Points, VIP tiers, and referrals. Free for up to 500 orders a month, then $49/month for unlimited orders.

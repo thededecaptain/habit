@@ -20,16 +20,15 @@
       },
       {
         "group": "Your program",
-        "pages": [
-          "program/points",
-          "program/vip-tiers",
-          "program/referrals",
-          "program/checkout"
-        ]
+        "pages": ["program/points", "program/vip-tiers", "program/referrals", "program/checkout"]
       },
       {
         "group": "Account",
         "pages": ["billing", "notifications", "support"]
+      },
+      {
+        "group": "Compare",
+        "pages": ["compare/habit-vs-smile"]
       }
     ]
   },
