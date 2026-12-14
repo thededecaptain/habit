@@ -1,0 +1,5 @@
+# Allow all crawlers, including AI search and answer-engine bots.
+User-agent: *
+Allow: /
+
+Sitemap: https://docs.gethabitloyalty.com/sitemap.xml
